@@ -81,6 +81,14 @@ const filter = (dataTable: DataTable, predicate: (row: any, rowIndex: number) =>
 const processDataTable = (dataTable: DataTable, processActions: ProcessAction[]) => {
     let result = dataTable;
 
+    function shuffleArray<T>(array: T[]) {
+        for (let i = array.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [array[i], array[j]] = [array[j], array[i]];
+        }
+        return array;
+    }
+
     for (let i = 0; i < processActions.length; i++) {
         const processAction = processActions[i];
 
@@ -185,7 +193,102 @@ const processDataTable = (dataTable: DataTable, processActions: ProcessAction[])
                 if (!result.getColumnByName('lod')) {
                     result.addColumn(new Column('lod', new Float32Array(result.numRows)));
                 }
-                result.getColumnByName('lod').data.fill(processAction.value);
+
+                if (result.numRows > 10000000) {
+                    const levelNumArray = new Array<number>(10).fill(0);
+                    const scaleX = dataTable.getColumnByName('scale_0').data;
+                    const lodData = result.getColumnByName('lod').data;
+                    for (let i = 0; i < result.numRows; i++) {
+                        const scale = Math.exp(scaleX[i]);
+                        if (scale < 0.1) {
+                            lodData[i] = 0; // 小物体为高LOD
+                            levelNumArray[0]++;
+                        } else if (scale < 1) {
+                            lodData[i] = 1;
+                            levelNumArray[1]++;
+                        } else {
+                            lodData[i] = 2; // 大物体为低LOD
+                            levelNumArray[2]++;
+                        }
+                        // lodData[i] = 0;
+                    }
+
+                    if (levelNumArray[2] < levelNumArray[1] / 4) {
+                        const rootPow = result.numRows / 2000000;
+                        const rootLevel = Math.trunc(Math.log(rootPow) / Math.log(2)) - 1;
+
+                        const expectedCounts = new Array(rootLevel + 1).fill(0);
+                        expectedCounts[0] = levelNumArray[0]; // LOD 0保持原数量
+                        expectedCounts[1] = levelNumArray[1]; // LOD 1保持原数量
+
+                        let currentCount = levelNumArray[0];
+                        for (let level = 1; level <= rootLevel; level++) {
+                            currentCount = Math.floor(currentCount / 2);
+                            expectedCounts[level] = currentCount;
+                        }
+
+                        if (expectedCounts[0] > result.numRows * 0.5) {
+                            const lod1Indices = [];
+                            for (let i = 0; i < result.numRows; i++) {
+                                if (lodData[i] === 0) {
+                                    lod1Indices.push(i);
+                                }
+                            }
+
+                            shuffleArray(lod1Indices);
+                            for (let j = 0; j < lod1Indices.length && expectedCounts[0] > result.numRows * 0.5; j++) {
+                                const idx = lod1Indices[j];
+                                lodData[idx] = 1;
+                                expectedCounts[0]--;
+                                levelNumArray[0]--;
+                                levelNumArray[1]++;
+                            }
+
+                        }
+
+                        const lod1Indices = [];
+                        for (let i = 0; i < result.numRows; i++) {
+                            if (lodData[i] === 1) {
+                                lod1Indices.push(i);
+                            } else if (lodData[i] === 2) {
+                                lodData[i] = rootLevel;
+                            }
+                        }
+
+                        shuffleArray(lod1Indices);
+
+                        let currentIndex = 0;
+
+                        // 为每个LOD层级分配随机选出的点
+                        for (let level = 1; level <= rootLevel; level++) {
+                            const count = expectedCounts[level];
+                            const endIndex = currentIndex + count;
+
+                            // 确保不超过数组边界
+                            if (currentIndex >= lod1Indices.length) break;
+
+                            for (let j = currentIndex; j < endIndex && j < lod1Indices.length; j++) {
+                                const idx = lod1Indices[j];
+                                lodData[idx] = level;
+                            }
+
+                            currentIndex += count;
+                        }
+
+                        // 更新统计信息（可选）
+                        levelNumArray.fill(0);
+                        for (let i = 0; i < result.numRows; i++) {
+                            const lodLevel = Math.min(lodData[i], levelNumArray.length - 1);
+                            levelNumArray[lodLevel]++;
+                        }
+
+                        console.log('重新分配后的LOD分布:', levelNumArray.slice(0, rootLevel + 1));
+
+                    }
+
+                } else {
+                    result.getColumnByName('lod').data.fill(0);
+                }
                 break;
             }
         }
